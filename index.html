@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Linux Terminal Simulator</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #0d0d0d; display: flex; justify-content: center; align-items: center; min-height: 100vh; font-family: 'Courier New', monospace; padding: 20px; }
+#terminal-wrap { background: #1a1a1a; border-radius: 12px; overflow: hidden; font-family: 'Courier New', monospace; font-size: 13px; width: 100%; max-width: 860px; min-height: 540px; display: flex; flex-direction: column; box-shadow: 0 20px 60px rgba(0,0,0,0.8); }
+#titlebar { background: #2d2d2d; padding: 10px 14px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid #3a3a3a; flex-shrink: 0; }
+.dot { width: 12px; height: 12px; border-radius: 50%; }
+.dot-r { background: #ff5f57; }
+.dot-y { background: #febc2e; }
+.dot-g { background: #28c840; }
+#titlebar-label { margin-left: auto; margin-right: auto; color: #888; font-size: 12px; transform: translateX(-24px); }
+#output { flex: 1; padding: 14px 16px; overflow-y: auto; color: #e0e0e0; line-height: 1.6; min-height: 420px; max-height: 520px; }
+.line { white-space: pre-wrap; word-break: break-all; }
+.prompt-line { color: #5af; }
+.prompt-line .user { color: #4dff91; font-weight: 500; }
+.prompt-line .at { color: #aaa; }
+.prompt-line .host { color: #f0a; }
+.prompt-line .path { color: #5af; }
+.prompt-line .dollar { color: #eee; }
+.output-line { color: #ccc; }
+.error-line { color: #ff6b6b; }
+.input-row { display: flex; align-items: center; padding: 8px 16px 12px; border-top: 1px solid #2d2d2d; gap: 8px; flex-shrink: 0; }
+.input-prompt { color: #4dff91; font-size: 13px; font-family: 'Courier New', monospace; white-space: nowrap; flex-shrink: 0; }
+#cmd-input { flex: 1; background: transparent; border: none; outline: none; color: #e0e0e0; font-family: 'Courier New', monospace; font-size: 13px; caret-color: #5af; }
+.dir-color { color: #6af; font-weight: 500; }
+.gray { color: #666; }
+</style>
+</head>
+<body>
+<div id="terminal-wrap" onclick="document.getElementById('cmd-input').focus()">
+  <div id="titlebar">
+    <div class="dot dot-r"></div>
+    <div class="dot dot-y"></div>
+    <div class="dot dot-g"></div>
+    <span id="titlebar-label">bash — user@localhost</span>
+  </div>
+  <div id="output"></div>
+  <div class="input-row">
+    <span class="input-prompt" id="live-prompt">user@localhost:~$</span>
+    <input type="text" id="cmd-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="コマンドを入力..." />
+  </div>
+</div>
+
+<script>
+const output = document.getElementById('output');
+const input = document.getElementById('cmd-input');
+const livePrompt = document.getElementById('live-prompt');
+
+const fs = {
+  '/': { type: 'dir', children: ['home','etc','var','usr','tmp','bin'] },
+  '/home': { type: 'dir', children: ['user'] },
+  '/home/user': { type: 'dir', children: ['documents','downloads','hello.txt','.bashrc','.profile'] },
+  '/home/user/documents': { type: 'dir', children: ['notes.txt','report.md','todo.txt'] },
+  '/home/user/downloads': { type: 'dir', children: ['archive.tar.gz'] },
+  '/home/user/hello.txt': { type: 'file', content: 'Hello, World!\nLinux Terminal Simulator\nWelcome to the shell.' },
+  '/home/user/.bashrc': { type: 'file', content: '# .bashrc\nexport PATH="$HOME/bin:$PATH"\nalias ll="ls -la"\nalias gs="git status"' },
+  '/home/user/.profile': { type: 'file', content: '# .profile\n[ -f ~/.bashrc ] && . ~/.bashrc' },
+  '/home/user/documents/notes.txt': { type: 'file', content: 'Meeting at 3pm\nReview PR #42\nUpdate documentation' },
+  '/home/user/documents/report.md': { type: 'file', content: '# Report\n## Summary\nThis is a sample report file.\n\n## Details\n- Item 1\n- Item 2\n- Item 3' },
+  '/home/user/documents/todo.txt': { type: 'file', content: '[ ] Buy groceries\n[x] Do laundry\n[ ] Read book' },
+  '/home/user/downloads/archive.tar.gz': { type: 'file', content: '[binary file]' },
+  '/etc': { type: 'dir', children: ['passwd','hostname','hosts','os-release'] },
+  '/etc/passwd': { type: 'file', content: 'root:x:0:0:root:/root:/bin/bash\nuser:x:1000:1000:User:/home/user:/bin/bash' },
+  '/etc/hostname': { type: 'file', content: 'localhost' },
+  '/etc/hosts': { type: 'file', content: '127.0.0.1   localhost\n::1         localhost' },
+  '/etc/os-release': { type: 'file', content: 'NAME="Ubuntu"\nVERSION="22.04.3 LTS"\nID=ubuntu\nID_LIKE=debian\nPRETTY_NAME="Ubuntu 22.04.3 LTS"' },
+  '/var': { type: 'dir', children: ['log'] },
+  '/var/log': { type: 'dir', children: ['syslog','auth.log'] },
+  '/var/log/syslog': { type: 'file', content: 'Apr 17 10:00:01 localhost systemd[1]: Started Daily apt download activities.\nApr 17 10:01:24 localhost kernel: [1234.567] usb 1-1: new full-speed USB device number 2 using xhci_hcd' },
+  '/var/log/auth.log': { type: 'file', content: 'Apr 17 09:45:01 localhost sshd[1234]: Accepted publickey for user from 192.168.1.5 port 22 ssh2' },
+  '/usr': { type: 'dir', children: ['bin','local','share'] },
+  '/usr/bin': { type: 'dir', children: ['python3','node','git','vim','curl'] },
+  '/usr/local': { type: 'dir', children: [] },
+  '/usr/share': { type: 'dir', children: [] },
+  '/tmp': { type: 'dir', children: [] },
+  '/bin': { type: 'dir', children: ['bash','sh','ls','cat','mkdir','rm','cp','mv'] },
+};
+
+let cwd = '/home/user';
+let user = 'user';
+let hostname = 'localhost';
+let history = [];
+let histIdx = -1;
+let env = { HOME: '/home/user', PATH: '/usr/bin:/bin', SHELL: '/bin/bash', USER: 'user', TERM: 'xterm-256color' };
+
+function resolvePath(p) {
+  if (!p) return cwd;
+  if (p === '~') return '/home/user';
+  if (p.startsWith('~/')) p = '/home/user/' + p.slice(2);
+  if (!p.startsWith('/')) p = cwd + '/' + p;
+  const parts = p.split('/').filter(Boolean);
+  const resolved = [];
+  for (const part of parts) {
+    if (part === '.') continue;
+    if (part === '..') resolved.pop();
+    else resolved.push(part);
+  }
+  return '/' + resolved.join('/');
+}
+
+function getNode(p) { return fs[p]; }
+
+function appendPromptLine(cmd) {
+  const displayPath = cwd.replace('/home/user', '~');
+  const el = document.createElement('div');
+  el.className = 'line prompt-line';
+  el.innerHTML = `<span class="user">${user}</span><span class="at">@</span><span class="host">${hostname}</span><span class="at">:</span><span class="path">${displayPath}</span><span class="dollar">$ </span><span style="color:#e0e0e0">${escHtml(cmd)}</span>`;
+  output.appendChild(el);
+}
+
+function appendLine(text, cls='output-line') {
+  const el = document.createElement('div');
+  el.className = 'line ' + cls;
+  el.innerHTML = text;
+  output.appendChild(el);
+}
+
+function escHtml(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function updatePrompt() {
+  const displayPath = cwd.replace('/home/user', '~');
+  livePrompt.textContent = `${user}@${hostname}:${displayPath}$`;
+}
+
+const commands = {
+  help() {
+    const cmds = ['ls','cd','pwd','cat','echo','mkdir','touch','rm','cp','mv','clear','whoami','hostname','date','uname','env','export','printenv','head','tail','wc','grep','find','which','history','man','uptime','df','free','ps','ping','curl','python3','node','git','vim','nano','exit','help'];
+    appendLine('利用可能なコマンド:');
+    appendLine(cmds.join('  '), 'output-line gray');
+    appendLine('');
+    appendLine('<span style="color:#888">ヒント: <span style="color:#5af">man &lt;command&gt;</span> でコマンドの説明を表示</span>');
+  },
+  ls(args) {
+    const flags = args.filter(a => a.startsWith('-')).join('');
+    const pathArg = args.find(a => !a.startsWith('-'));
+    const target = pathArg ? resolvePath(pathArg) : cwd;
+    const node = getNode(target);
+    if (!node) { appendLine(`ls: ${escHtml(pathArg||'')}: No such file or directory`, 'error-line'); return; }
+    if (node.type === 'file') { appendLine(escHtml(target.split('/').pop())); return; }
+    const la = flags.includes('a');
+    const ll = flags.includes('l');
+    let children = [...node.children];
+    if (la) children = ['.', '..', ...children.filter(c => c.startsWith('.')), ...children.filter(c => !c.startsWith('.'))];
+    else children = children.filter(c => !c.startsWith('.'));
+    if (ll) {
+      if (la) appendLine('total ' + (children.length * 4));
+      for (const c of children) {
+        if (c === '.' || c === '..') { appendLine(`drwxr-xr-x  2 ${user} ${user}  4096 Apr 17 10:00 <span class="dir-color">${c}</span>`); continue; }
+        const fp = (target === '/' ? '' : target) + '/' + c;
+        const n = getNode(fp);
+        if (!n) continue;
+        if (n.type === 'dir') appendLine(`drwxr-xr-x  2 ${user} ${user}  4096 Apr 17 10:00 <span class="dir-color">${escHtml(c)}</span>`);
+        else appendLine(`-rw-r--r--  1 ${user} ${user}  ${(n.content||'').length.toString().padStart(5)} Apr 17 10:00 ${escHtml(c)}`);
+      }
+    } else {
+      let html = '';
+      for (const c of children) {
+        if (c === '.' || c === '..') { html += `<span class="dir-color">${c}</span>  `; continue; }
+        const fp = (target === '/' ? '' : target) + '/' + c;
+        const n = getNode(fp);
+        if (!n) continue;
+        if (n.type === 'dir') html += `<span class="dir-color">${escHtml(c)}</span>  `;
+        else html += `${escHtml(c)}  `;
+      }
+      appendLine(html.trim());
+    }
+  },
+  cd(args) {
+    const target = args[0] || '/home/user';
+    const resolved = resolvePath(target);
+    const node = getNode(resolved);
+    if (!node) { appendLine(`bash: cd: ${escHtml(target)}: No such file or directory`, 'error-line'); return; }
+    if (node.type !== 'dir') { appendLine(`bash: cd: ${escHtml(target)}: Not a directory`, 'error-line'); return; }
+    cwd = resolved;
+    updatePrompt();
+  },
+  pwd() { appendLine(escHtml(cwd)); },
+  cat(args) {
+    if (!args.length) { appendLine('cat: missing operand', 'error-line'); return; }
+    for (const a of args) {
+      const p = resolvePath(a);
+      const n = getNode(p);
+      if (!n) { appendLine(`cat: ${escHtml(a)}: No such file or directory`, 'error-line'); continue; }
+      if (n.type === 'dir') { appendLine(`cat: ${escHtml(a)}: Is a directory`, 'error-line'); continue; }
+      appendLine(escHtml(n.content));
+    }
+  },
+  echo(args) {
+    const text = args.join(' ').replace(/\$(\w+)/g, (_, k) => env[k] || '');
+    appendLine(escHtml(text));
+  },
+  mkdir(args) {
+    if (!args.length) { appendLine('mkdir: missing operand', 'error-line'); return; }
+    for (const a of args.filter(x => !x.startsWith('-'))) {
+      const p = resolvePath(a);
+      if (getNode(p)) { appendLine(`mkdir: cannot create directory '${escHtml(a)}': File exists`, 'error-line'); continue; }
+      const parent = p.split('/').slice(0, -1).join('/') || '/';
+      const parentNode = getNode(parent);
+      if (!parentNode) { appendLine(`mkdir: cannot create directory '${escHtml(a)}': No such file or directory`, 'error-line'); continue; }
+      parentNode.children.push(p.split('/').pop());
+      fs[p] = { type: 'dir', children: [] };
+    }
+  },
+  touch(args) {
+    if (!args.length) { appendLine('touch: missing file operand', 'error-line'); return; }
+    for (const a of args) {
+      const p = resolvePath(a);
+      if (!getNode(p)) {
+        const parent = p.split('/').slice(0, -1).join('/') || '/';
+        const parentNode = getNode(parent);
+        if (!parentNode) { appendLine(`touch: cannot touch '${escHtml(a)}': No such file or directory`, 'error-line'); continue; }
+        parentNode.children.push(p.split('/').pop());
+        fs[p] = { type: 'file', content: '' };
+      }
+    }
+  },
+  rm(args) {
+    const flags = args.filter(a => a.startsWith('-')).join('');
+    const targets = args.filter(a => !a.startsWith('-'));
+    for (const a of targets) {
+      const p = resolvePath(a);
+      const n = getNode(p);
+      if (!n) { appendLine(`rm: cannot remove '${escHtml(a)}': No such file or directory`, 'error-line'); continue; }
+      if (n.type === 'dir' && !flags.includes('r') && !flags.includes('f')) { appendLine(`rm: cannot remove '${escHtml(a)}': Is a directory`, 'error-line'); continue; }
+      const parent = p.split('/').slice(0, -1).join('/') || '/';
+      const parentNode = getNode(parent);
+      if (parentNode) parentNode.children = parentNode.children.filter(c => c !== p.split('/').pop());
+      delete fs[p];
+    }
+  },
+  cp(args) {
+    const src = args[0], dest = args[1];
+    if (!src || !dest) { appendLine('cp: missing file operand', 'error-line'); return; }
+    const sp = resolvePath(src), dp = resolvePath(dest);
+    const sn = getNode(sp);
+    if (!sn) { appendLine(`cp: '${escHtml(src)}': No such file or directory`, 'error-line'); return; }
+    if (sn.type === 'dir') { appendLine(`cp: -r not specified; omitting directory '${escHtml(src)}'`, 'error-line'); return; }
+    let finalDest = dp;
+    const dn = getNode(dp);
+    if (dn && dn.type === 'dir') finalDest = dp + '/' + sp.split('/').pop();
+    const parent = finalDest.split('/').slice(0, -1).join('/') || '/';
+    const pn = getNode(parent);
+    if (!pn) { appendLine(`cp: target '${escHtml(dest)}': No such file or directory`, 'error-line'); return; }
+    if (!getNode(finalDest)) pn.children.push(finalDest.split('/').pop());
+    fs[finalDest] = { type: 'file', content: sn.content };
+  },
+  mv(args) {
+    const src = args[0], dest = args[1];
+    if (!src || !dest) { appendLine('mv: missing file operand', 'error-line'); return; }
+    const sp = resolvePath(src), dp = resolvePath(dest);
+    const sn = getNode(sp);
+    if (!sn) { appendLine(`mv: '${escHtml(src)}': No such file or directory`, 'error-line'); return; }
+    let finalDest = dp;
+    const dn = getNode(dp);
+    if (dn && dn.type === 'dir') finalDest = dp + '/' + sp.split('/').pop();
+    const sparent = sp.split('/').slice(0, -1).join('/') || '/';
+    const dparent = finalDest.split('/').slice(0, -1).join('/') || '/';
+    const spn = getNode(sparent), dpn = getNode(dparent);
+    if (!dpn) { appendLine(`mv: target '${escHtml(dest)}': No such file or directory`, 'error-line'); return; }
+    if (spn) spn.children = spn.children.filter(c => c !== sp.split('/').pop());
+    delete fs[sp];
+    if (!getNode(finalDest)) dpn.children.push(finalDest.split('/').pop());
+    fs[finalDest] = sn;
+  },
+  clear() { output.innerHTML = ''; },
+  whoami() { appendLine(escHtml(user)); },
+  hostname() { appendLine(escHtml(hostname)); },
+  date() { appendLine(escHtml(new Date().toString())); },
+  uname(args) {
+    const flags = args.join('');
+    if (flags.includes('a')) appendLine('Linux localhost 5.15.0-91-generic #101-Ubuntu SMP x86_64 x86_64 x86_64 GNU/Linux');
+    else if (flags.includes('r')) appendLine('5.15.0-91-generic');
+    else if (flags.includes('s')) appendLine('Linux');
+    else if (flags.includes('m')) appendLine('x86_64');
+    else appendLine('Linux');
+  },
+  env() { for (const [k, v] of Object.entries(env)) appendLine(escHtml(`${k}=${v}`)); },
+  printenv(args) {
+    if (args.length) { for (const k of args) appendLine(escHtml(env[k] || '')); }
+    else commands.env();
+  },
+  export(args) {
+    for (const a of args) { const [k, v] = a.split('='); if (v !== undefined) env[k] = v; }
+  },
+  head(args) {
+    const nIdx = args.indexOf('-n');
+    const n = nIdx >= 0 ? parseInt(args[nIdx + 1]) || 10 : 10;
+    const file = args.find(a => !a.startsWith('-') && isNaN(Number(a)));
+    if (!file) { appendLine('head: missing file operand', 'error-line'); return; }
+    const p = resolvePath(file), node = getNode(p);
+    if (!node) { appendLine(`head: '${escHtml(file)}': No such file or directory`, 'error-line'); return; }
+    appendLine(escHtml(node.content.split('\n').slice(0, n).join('\n')));
+  },
+  tail(args) {
+    const nIdx = args.indexOf('-n');
+    const n = nIdx >= 0 ? parseInt(args[nIdx + 1]) || 10 : 10;
+    const file = args.find(a => !a.startsWith('-') && isNaN(Number(a)));
+    if (!file) { appendLine('tail: missing file operand', 'error-line'); return; }
+    const p = resolvePath(file), node = getNode(p);
+    if (!node) { appendLine(`tail: '${escHtml(file)}': No such file or directory`, 'error-line'); return; }
+    const lines = node.content.split('\n');
+    appendLine(escHtml(lines.slice(Math.max(0, lines.length - n)).join('\n')));
+  },
+  wc(args) {
+    const flags = args.filter(a => a.startsWith('-')).join('');
+    const file = args.find(a => !a.startsWith('-'));
+    if (!file) { appendLine('wc: missing file operand', 'error-line'); return; }
+    const p = resolvePath(file), node = getNode(p);
+    if (!node) { appendLine(`wc: '${escHtml(file)}': No such file or directory`, 'error-line'); return; }
+    const c = node.content;
+    const lines = c.split('\n').length, words = c.split(/\s+/).filter(Boolean).length, chars = c.length;
+    if (flags.includes('l')) appendLine(`${lines} ${escHtml(file)}`);
+    else if (flags.includes('w')) appendLine(`${words} ${escHtml(file)}`);
+    else if (flags.includes('c')) appendLine(`${chars} ${escHtml(file)}`);
+    else appendLine(`${lines} ${words} ${chars} ${escHtml(file)}`);
+  },
+  grep(args) {
+    const flags = args.filter(a => a.startsWith('-')).join('');
+    const rest = args.filter(a => !a.startsWith('-'));
+    if (rest.length < 2) { appendLine('grep: usage: grep [options] pattern file', 'error-line'); return; }
+    const pattern = rest[0], file = rest[1];
+    const p = resolvePath(file), node = getNode(p);
+    if (!node) { appendLine(`grep: ${escHtml(file)}: No such file or directory`, 'error-line'); return; }
+    const re = new RegExp(pattern, flags.includes('i') ? 'i' : '');
+    const matches = node.content.split('\n').filter(l => re.test(l));
+    if (matches.length) appendLine(escHtml(matches.join('\n')));
+  },
+  find(args) {
+    const startArg = args.find(a => !a.startsWith('-')) || '.';
+    const nameIdx = args.indexOf('-name');
+    const pattern = nameIdx >= 0 ? args[nameIdx + 1] : null;
+    const start = resolvePath(startArg);
+    const results = [];
+    function walk(p) {
+      const n = getNode(p);
+      if (!n) return;
+      if (!pattern || p.split('/').pop().includes(pattern.replace(/\*/g, ''))) results.push(p);
+      if (n.type === 'dir') for (const c of n.children) walk((p === '/' ? '' : p) + '/' + c);
+    }
+    walk(start);
+    for (const r of results) appendLine(escHtml(r));
+  },
+  which(args) {
+    const bins = ['/usr/bin', '/bin'];
+    for (const a of args) {
+      let found = false;
+      for (const b of bins) {
+        if (getNode(b + '/' + a)) { appendLine(escHtml(b + '/' + a)); found = true; break; }
+      }
+      if (!found) appendLine(`which: no ${escHtml(a)} in (${bins.join(':')})`, 'error-line');
+    }
+  },
+  history() {
+    history.forEach((cmd, i) => appendLine(`  ${(i+1).toString().padStart(3)}  ${escHtml(cmd)}`));
+  },
+  man(args) {
+    const pages = {
+      ls: 'ls - list directory contents\n\nUSAGE: ls [OPTIONS] [FILE]\n\nOPTIONS:\n  -a  all files including hidden\n  -l  long listing format',
+      cd: 'cd - change directory\n\nUSAGE: cd [DIR]\n\n  ~ を使うとホームディレクトリ',
+      cat: 'cat - concatenate and print files\n\nUSAGE: cat [FILE...]',
+      grep: 'grep - print lines that match patterns\n\nUSAGE: grep [OPTIONS] PATTERN FILE\n\nOPTIONS:\n  -i  case insensitive\n  -n  show line numbers',
+      rm: 'rm - remove files or directories\n\nUSAGE: rm [OPTIONS] FILE\n\nOPTIONS:\n  -r  recursive\n  -f  force',
+    };
+    if (!args[0]) { appendLine('What manual page do you want?', 'error-line'); return; }
+    const p = pages[args[0]];
+    if (p) appendLine(escHtml(p));
+    else appendLine(`No manual entry for ${escHtml(args[0])}`, 'error-line');
+  },
+  uptime() {
+    const h = Math.floor(Math.random() * 24), m = Math.floor(Math.random() * 60);
+    appendLine(` ${new Date().toTimeString().slice(0,8)} up ${h}:${m.toString().padStart(2,'0')},  1 user,  load average: 0.12, 0.08, 0.05`);
+  },
+  df() {
+    appendLine('Filesystem     1K-blocks    Used Available Use% Mounted on');
+    appendLine('/dev/sda1       20480000 8192000  11264000  42% /');
+    appendLine('tmpfs            2048000       0   2048000   0% /dev/shm');
+  },
+  free(args) {
+    if (args.includes('-h')) {
+      appendLine('               total        used        free      shared  buff/cache   available');
+      appendLine('Mem:           7.7Gi       2.1Gi       3.9Gi        45Mi       1.7Gi       5.3Gi');
+      appendLine('Swap:          2.0Gi          0B       2.0Gi');
+    } else {
+      appendLine('               total        used        free      shared  buff/cache   available');
+      appendLine('Mem:         8060704     2195212     4043104       46228     1822388     5539188');
+      appendLine('Swap:        2097148           0     2097148');
+    }
+  },
+  ps() {
+    appendLine('    PID TTY          TIME CMD');
+    appendLine(`   ${Math.floor(1000+Math.random()*1000)} pts/0    00:00:00 bash`);
+    appendLine(`   ${Math.floor(1000+Math.random()*1000)} pts/0    00:00:00 ps`);
+  },
+  ping(args) {
+    if (!args[0]) { appendLine('ping: missing host operand', 'error-line'); return; }
+    const host = args[0];
+    appendLine(`PING ${escHtml(host)}: 56 data bytes`);
+    for (let i = 0; i < 4; i++) appendLine(`64 bytes from ${escHtml(host)}: icmp_seq=${i} ttl=64 time=${(Math.random()*20+1).toFixed(3)} ms`);
+    appendLine(`--- ${escHtml(host)} ping statistics ---`);
+    appendLine('4 packets transmitted, 4 received, 0% packet loss');
+  },
+  curl(args) {
+    const url = args.find(a => !a.startsWith('-'));
+    if (!url) { appendLine('curl: no URL specified', 'error-line'); return; }
+    appendLine(`  % Total    % Received % Xferd  Average Speed   Time`);
+    appendLine(`100   256  100   256    0     0   1024      0 --:--:-- --:--:-- 1024`);
+    appendLine(`{"status":"ok","url":"${escHtml(url)}","simulated":true}`);
+  },
+  python3(args) {
+    if (!args.length) appendLine('Python 3.10.12 (main, Nov 20 2023, 15:14:05)\nType "help", "copyright", "credits" or "license" for more information.\n>>> (シミュレーターのため終了)');
+    else appendLine(`[python3 ${escHtml(args.join(' '))} を実行] → シミュレーターのため実行不可`);
+  },
+  node() { appendLine('Welcome to Node.js v20.10.0.\n(シミュレーターのため終了)'); },
+  git(args) {
+    const sub = args[0];
+    if (sub === 'status') appendLine('On branch main\nnothing to commit, working tree clean');
+    else if (sub === 'log') appendLine('commit abc1234 (HEAD -> main)\nAuthor: User <user@localhost>\nDate:   Thu Apr 17 10:00:00 2024\n\n    Initial commit');
+    else if (sub === 'init') appendLine('Initialized empty Git repository in ' + escHtml(cwd) + '/.git/');
+    else appendLine(`git: '${escHtml(sub||'')}' シミュレーターでサポートされていません`);
+  },
+  vim(args) { appendLine(`vim: ${escHtml(args[0]||'')} — シミュレーター非対応\n<span style="color:#888">:q! で終了</span>`); },
+  nano(args) { appendLine(`nano: ${escHtml(args[0]||'')} — シミュレーター非対応`); },
+  exit() { appendLine('<span style="color:#888">logout</span>'); input.disabled = true; },
+};
+
+function tokenize(raw) {
+  const tokens = [];
+  let cur = '', inQ = false, qCh = '';
+  for (const ch of raw) {
+    if (inQ) { if (ch === qCh) inQ = false; else cur += ch; }
+    else if (ch === '"' || ch === "'") { inQ = true; qCh = ch; }
+    else if (ch === ' ') { if (cur) { tokens.push(cur); cur = ''; } }
+    else cur += ch;
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+function runCommand(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) { appendPromptLine(''); return; }
+  history.unshift(trimmed);
+  histIdx = -1;
+  appendPromptLine(trimmed);
+  const parts = tokenize(trimmed);
+  const cmd = parts[0];
+  const args = parts.slice(1);
+  if (commands[cmd]) {
+    try { commands[cmd](args); } catch(e) { appendLine(`bash: internal error: ${escHtml(e.message)}`, 'error-line'); }
+  } else {
+    appendLine(`bash: ${escHtml(cmd)}: command not found`, 'error-line');
+    appendLine('<span style="color:#888">Hint: "help" でコマンド一覧を表示</span>');
+  }
+  output.scrollTop = output.scrollHeight;
+}
+
+input.addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    const val = input.value;
+    input.value = '';
+    runCommand(val);
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (histIdx < history.length - 1) { histIdx++; input.value = history[histIdx]; }
+  } else if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    if (histIdx > 0) { histIdx--; input.value = history[histIdx]; }
+    else { histIdx = -1; input.value = ''; }
+  } else if (e.key === 'Tab') {
+    e.preventDefault();
+    const val = input.value;
+    if (!val) return;
+    const parts = tokenize(val);
+    if (parts.length === 1) {
+      const matches = Object.keys(commands).filter(c => c.startsWith(parts[0]));
+      if (matches.length === 1) input.value = matches[0] + ' ';
+      else if (matches.length > 1) { appendPromptLine(val); appendLine(matches.join('  ')); }
+    } else {
+      const partial = parts[parts.length - 1];
+      const dir = partial.includes('/') ? partial.slice(0, partial.lastIndexOf('/') + 1) : '';
+      const search = partial.slice(dir.length);
+      const base = resolvePath(dir || '.');
+      const node = getNode(base);
+      if (node && node.type === 'dir') {
+        const matches = node.children.filter(c => c.startsWith(search));
+        if (matches.length === 1) { parts[parts.length - 1] = dir + matches[0]; input.value = parts.join(' '); }
+        else if (matches.length > 1) { appendPromptLine(val); appendLine(matches.join('  ')); }
+      }
+    }
+    output.scrollTop = output.scrollHeight;
+  } else if (e.key === 'c' && e.ctrlKey) {
+    appendPromptLine(input.value + '^C');
+    input.value = '';
+    output.scrollTop = output.scrollHeight;
+  } else if (e.key === 'l' && e.ctrlKey) {
+    e.preventDefault();
+    output.innerHTML = '';
+  }
+});
+
+appendLine('<span style="color:#4dff91;font-weight:500">Linux Terminal Simulator</span> <span style="color:#888">v1.0</span>');
+appendLine('<span style="color:#888">Ubuntu 22.04.3 LTS — bash 5.1.16</span>');
+appendLine('');
+appendLine('<span style="color:#888">"<span style="color:#5af">help</span>" でコマンド一覧 | Tab補完 | ↑↓ でヒストリ | Ctrl+C でキャンセル</span>');
+appendLine('');
+input.focus();
+</script>
+</body>
+</html>
